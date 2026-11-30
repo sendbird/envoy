@@ -126,10 +126,10 @@ public:
   void refreshTracingDecision(const Tracing::Decision& decision) override;
 
   /**
-   * Marks that the span kept its parent's or its sampler's decision because of
-   * honor_parent_sampling_decision, so a refreshed decision can still veto it.
+   * Marks a span that continues a parent context under honor_parent_sampling_decision, so a
+   * refreshed decision that rejects the request still vetoes it.
    */
-  void setFollowsParentSamplingDecision() { follows_parent_sampling_decision_ = true; }
+  void enableRefreshedDecisionVeto() { refreshed_decision_veto_ = true; }
 
   /**
    * @return whether the span will be exported to the OTLP backend.
@@ -206,7 +206,7 @@ private:
   Envoy::TimeSource& time_source_;
   bool sampled_;
   bool use_local_decision_{false};
-  bool follows_parent_sampling_decision_{false};
+  bool refreshed_decision_veto_{false};
 };
 
 using TracerPtr = std::unique_ptr<Tracer>;

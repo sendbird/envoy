@@ -108,7 +108,7 @@ void Span::injectContext(Tracing::TraceContext& trace_context, const Tracing::Up
 }
 
 void Span::refreshTracingDecision(const Tracing::Decision& decision) {
-  if (follows_parent_sampling_decision_ && !decision.traced &&
+  if (refreshed_decision_veto_ && !decision.traced &&
       !(decision.reason == Tracing::Reason::NotTraceable && decision.parent_sampling_allowed)) {
     sampled_ = false;
   }

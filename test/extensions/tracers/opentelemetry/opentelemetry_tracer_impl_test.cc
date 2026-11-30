@@ -1525,6 +1525,22 @@ TEST_F(OpenTelemetryDriverTest, HonoredParentSamplingDecisionVetoedByRefresh) {
   EXPECT_EQ("00", injectedTraceFlags(*span));
 }
 
+// With the option on, a parent span first traced by random sampling is still vetoed when a
+// refreshed decision rejects the request.
+TEST_F(OpenTelemetryDriverTest, SelectedParentSpanVetoedByRefreshWithHonorParentSamplingDecision) {
+  setupDriverHonoringParentSamplingDecision(false);
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, {Tracing::Reason::Sampling, true});
+  ASSERT_TRUE(sampled(span));
+
+  span->refreshTracingDecision({Tracing::Reason::Sampling, true});
+  EXPECT_TRUE(sampled(span));
+  span->refreshTracingDecision({Tracing::Reason::NotTraceable, false});
+  EXPECT_FALSE(sampled(span));
+}
+
 // A span that followed its parent without the option ignores a refreshed decision, as before.
 TEST_F(OpenTelemetryDriverTest, RefreshDoesNotChangeParentSpanWithoutHonorParentSamplingDecision) {
   setupValidDriver();

@@ -93,8 +93,9 @@ message OpenTelemetryConfig {
   // manager's decision is still applied. The parent span context must be a valid W3C
   // ``traceparent`` value. In this build the tracer reads it from the ``x-sendbird-traceparent``
   // header (and ``tracestate`` from ``x-sendbird-tracestate``), not from the standard
-  // ``traceparent`` header. If a later route refresh makes the request no longer eligible, the span is not
-  // sampled. Spans without a parent span context are not affected.
+  // ``traceparent`` header. If a later route refresh rejects the request and does not allow the
+  // parent's decision, a span that continues a parent span context is not sampled. Spans without
+  // a parent span context are not affected.
   //
   // .. attention::
   //
