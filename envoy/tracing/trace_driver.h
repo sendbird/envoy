@@ -149,14 +149,6 @@ public:
   virtual void disableLocalDecision() {}
 
   /**
-   * Called when the connection manager refreshes the Envoy tracing decision, for example after a
-   * route refresh, and useLocalDecision() returns false. A tracer that applied part of the decision
-   * when the span started can re-apply it here. The default implementation is a no-op.
-   * @param decision the refreshed Envoy tracing decision.
-   */
-  virtual void refreshTracingDecision(const Decision&) {}
-
-  /**
    * Retrieve a key's value from the span's baggage.
    * This baggage data could've been set by this span or any parent spans.
    * @param key baggage key

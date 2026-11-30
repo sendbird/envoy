@@ -176,9 +176,6 @@ Tracing::SpanPtr Driver::startSpan(const Tracing::Config& config,
     if (span_context.ok()) {
       auto span = tracer.startSpan(operation_name, stream_info, stream_info.startTime(),
                                    span_context.value(), trace_context, span_kind);
-      if (honor_parent_sampling_decision_) {
-        static_cast<Span&>(*span).enableRefreshedDecisionVeto();
-      }
       if (honorParentSamplingDecision(trace_context, tracing_decision)) {
         return span;
       }

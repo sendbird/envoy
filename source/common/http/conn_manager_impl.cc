@@ -1859,19 +1859,16 @@ void ConnectionManagerImpl::ActiveStream::refreshTracing() {
   // NOTE: if the trace reason have been encoded into the request id then the trace reason may
   // not be updated. That means we may cannot to force a traced request to be untraced by the
   // refreshing.
-  const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
-      *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
-      cached_route_.value().get(), tracerUsesParentSamplingAllowed());
-  filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
-  Tracing::Decision tracing_decision =
+  const auto trace_reason =
+      ConnectionManagerUtility::mutateTracingRequestHeader(
+          *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
+          cached_route_.value().get(), /*compute_parent_sampling_allowed=*/false)
+          .reason;
+  filter_manager_.streamInfo().setTraceReason(trace_reason);
+  const Tracing::Decision tracing_decision =
       Tracing::TracerUtility::shouldTraceRequest(filter_manager_.streamInfo());
-  tracing_decision.parent_sampling_allowed =
-      tracing_decision.reason == Tracing::Reason::NotTraceable &&
-      tracing_result.parent_sampling_allowed;
   if (active_span_->useLocalDecision()) {
     active_span_->setSampled(tracing_decision.traced);
-  } else {
-    active_span_->refreshTracingDecision(tracing_decision);
   }
 
   if (hasCachedRoute()) {

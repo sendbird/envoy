@@ -43,7 +43,6 @@ public:
               (Tracing::TraceContext & request_headers, const Tracing::UpstreamContext& upstream));
   MOCK_METHOD(void, setSampled, (bool sampled));
   MOCK_METHOD(void, disableLocalDecision, ());
-  MOCK_METHOD(void, refreshTracingDecision, (const Decision& decision));
   MOCK_METHOD(bool, exportedSpan, (), (const, override));
   MOCK_METHOD(bool, useLocalDecision, (), (const));
   MOCK_METHOD(void, setBaggage, (absl::string_view key, absl::string_view value));

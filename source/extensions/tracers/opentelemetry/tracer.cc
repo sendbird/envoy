@@ -107,13 +107,6 @@ void Span::injectContext(Tracing::TraceContext& trace_context, const Tracing::Up
   traceStateHeader().setRefKey(trace_context, span_.trace_state());
 }
 
-void Span::refreshTracingDecision(const Tracing::Decision& decision) {
-  if (refreshed_decision_veto_ && !decision.traced &&
-      !(decision.reason == Tracing::Reason::NotTraceable && decision.parent_sampling_allowed)) {
-    sampled_ = false;
-  }
-}
-
 void Span::setAttribute(absl::string_view name, const OTelAttribute& attribute_value) {
   // The attribute key MUST be a non-null and non-empty string.
   if (name.empty()) {
