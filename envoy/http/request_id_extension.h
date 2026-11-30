@@ -35,6 +35,17 @@ public:
   getInteger(const Http::RequestHeaderMap& request_headers) const PURE;
 
   /**
+   * Check that the request ID has the form this extension generates. getInteger() may accept an ID
+   * that does not, because it only reads the part used for sampling.
+   * @param request_headers supplies the incoming request headers for retrieving the request ID.
+   * @return whether the request ID is valid. The default treats any ID accepted by getInteger() as
+   * valid.
+   */
+  virtual bool isValidRequestId(const Http::RequestHeaderMap& request_headers) const {
+    return getInteger(request_headers).has_value();
+  }
+
+  /**
    * Directly set a request ID into the provided request headers. Override any previous request ID
    * if any.
    * @param request_headers supplies the incoming request headers for setting a request ID.

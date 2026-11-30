@@ -690,7 +690,7 @@ TEST_F(HttpConnectionManagerConfigTest, OverallSampling) {
     Envoy::Http::TestRequestHeaderMapImpl header{{"x-request-id", rand.uuid()}};
     config.requestIDExtension()->setTraceReason(header, Envoy::Tracing::Reason::Sampling);
     auto reason = Envoy::Http::ConnectionManagerUtility::mutateTracingRequestHeader(
-                      header, *loader.value(), config, &route)
+                      header, *loader.value(), config, &route, false)
                       .reason;
     if (reason == Envoy::Tracing::Reason::Sampling) {
       sampled_count++;

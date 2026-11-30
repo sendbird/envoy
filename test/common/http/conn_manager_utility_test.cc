@@ -65,6 +65,10 @@ public:
         .WillByDefault([this](const Http::RequestHeaderMap& request_headers) {
           return real_->getInteger(request_headers);
         });
+    ON_CALL(*this, isValidRequestId(_))
+        .WillByDefault([this](const Http::RequestHeaderMap& request_headers) {
+          return real_->isValidRequestId(request_headers);
+        });
     ON_CALL(*this, getTraceReason(_))
         .WillByDefault([this](const Http::RequestHeaderMap& request_headers) {
           return real_->getTraceReason(request_headers);
@@ -81,6 +85,7 @@ public:
   MOCK_METHOD(void, setInResponse, (Http::ResponseHeaderMap&, const Http::RequestHeaderMap&));
   MOCK_METHOD(std::optional<absl::string_view>, get, (const Http::RequestHeaderMap&), (const));
   MOCK_METHOD(std::optional<uint64_t>, getInteger, (const Http::RequestHeaderMap&), (const));
+  MOCK_METHOD(bool, isValidRequestId, (const Http::RequestHeaderMap&), (const));
   MOCK_METHOD(Tracing::Reason, getTraceReason, (const Http::RequestHeaderMap&));
   MOCK_METHOD(void, setTraceReason, (Http::RequestHeaderMap&, Tracing::Reason));
   MOCK_METHOD(bool, useRequestIdForTraceSampling, (), (const));
@@ -171,8 +176,8 @@ public:
         headers, connection_, config_, route_config_, local_info_, mock_stream_info);
     ret.downstream_address_ = result.final_remote_address->asString();
     ret.reject_request_ = result.reject_request;
-    const auto tracing_result =
-        ConnectionManagerUtility::mutateTracingRequestHeader(headers, runtime_, config_, &route_);
+    const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
+        headers, runtime_, config_, &route_, compute_parent_sampling_allowed_);
     ret.trace_reason_ = tracing_result.reason;
     ret.parent_sampling_allowed_ = tracing_result.parent_sampling_allowed;
     ret.internal_ = HeaderUtility::isEnvoyInternalRequest(headers);
@@ -190,6 +195,7 @@ public:
   std::optional<std::string> user_agent_;
   NiceMock<Runtime::MockLoader> runtime_;
   Http::TracingConnectionManagerConfig tracing_config_;
+  bool compute_parent_sampling_allowed_{false};
   NiceMock<LocalInfo::MockLocalInfo> local_info_;
   LocalReply::LocalReplyPtr local_reply_;
   std::string canary_node_{"canary"};
@@ -1052,10 +1058,6 @@ TEST_F(ConnectionManagerUtilityTest, InternalServiceForceTrace) {
                 featureEnabled("tracing.random_sampling",
                                An<const envoy::type::v3::FractionalPercent&>(), _))
         .WillOnce(Return(false));
-    EXPECT_CALL(runtime_.snapshot_,
-                featureEnabled("tracing.global_enabled",
-                               An<const envoy::type::v3::FractionalPercent&>(), _))
-        .WillOnce(Return(true));
 
     EXPECT_EQ((MutateRequestRet{"34.0.0.1:0", false, Tracing::Reason::NotTraceable}),
               callMutateRequestHeaders(headers, Protocol::Http2));
@@ -2349,10 +2351,6 @@ TEST_F(ConnectionManagerUtilityTest, SamplingWithRouteOverride) {
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
       .WillOnce(Return(false));
-  EXPECT_CALL(
-      runtime_.snapshot_,
-      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
-      .WillOnce(Return(false));
 
   NiceMock<Router::MockRouteTracing> tracingConfig;
   EXPECT_CALL(route_, tracingConfig()).WillRepeatedly(Return(&tracingConfig));
@@ -2521,6 +2519,7 @@ TEST_F(ConnectionManagerUtilityTest, NoTraceOnSignedRequestId) {
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingAllowedWhenOnlyNotSelectedByRandomSampling) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
@@ -2541,6 +2540,7 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingAllowedWhenOnlyNotSelectedByR
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenOverallSamplingRejects) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
@@ -2559,6 +2559,7 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenOverallSampling
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenSelectedThenOverallRejects) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
@@ -2577,6 +2578,7 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenSelectedThenOve
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenSelectedByRandomSampling) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
@@ -2595,6 +2597,7 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenSelectedByRando
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenClientSamplingRejects) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(runtime_.snapshot_, featureEnabled("tracing.client_enabled",
                                                  An<const envoy::type::v3::FractionalPercent&>()))
       .WillOnce(Return(false));
@@ -2617,6 +2620,7 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenClientSamplingR
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWithoutValidRequestId) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
@@ -2636,19 +2640,61 @@ TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWithoutValidRequest
     // The request ID extension may generate a request ID, so call the tracing mutation directly.
     Http::TestRequestHeaderMapImpl request_headers{};
     const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
-        request_headers, runtime_, config_, &route_);
+        request_headers, runtime_, config_, &route_, true);
     EXPECT_EQ(Tracing::Reason::NotTraceable, tracing_result.reason);
     EXPECT_FALSE(tracing_result.parent_sampling_allowed);
   }
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWhenBypassingRequestIdSampling) {
+  compute_parent_sampling_allowed_ = true;
   EXPECT_CALL(*request_id_extension_, useRequestIdForTraceSampling()).WillOnce(Return(false));
   Http::TestRequestHeaderMapImpl request_headers{
       {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}};
   const auto ret = callMutateRequestHeaders(request_headers, Protocol::Http2);
   EXPECT_EQ(Tracing::Reason::Sampling, ret.trace_reason_);
   EXPECT_FALSE(ret.parent_sampling_allowed_);
+}
+
+// Without a tracer that reads the signal, no extra overall_sampling lookup is done.
+TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotComputedWhenTracerDoesNotUseIt) {
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .Times(0);
+
+  Http::TestRequestHeaderMapImpl request_headers{
+      {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}};
+  const auto ret = callMutateRequestHeaders(request_headers, Protocol::Http2);
+  EXPECT_EQ(Tracing::Reason::NotTraceable, ret.trace_reason_);
+  EXPECT_FALSE(ret.parent_sampling_allowed_);
+}
+
+// getInteger() only reads the last 8 hex digits, so this ID is still used for random sampling.
+TEST_F(ConnectionManagerUtilityTest, ParentSamplingNotAllowedWithMalformedRequestId) {
+  compute_parent_sampling_allowed_ = true;
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .Times(0);
+
+  const std::string malformed_request_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxx09f48a28";
+  ASSERT_EQ(36U, malformed_request_id.size());
+  Http::TestRequestHeaderMapImpl request_headers{{"x-request-id", malformed_request_id}};
+  ASSERT_TRUE(request_id_extension_->getInteger(request_headers).has_value());
+  const auto ret = callMutateRequestHeaders(request_headers, Protocol::Http2);
+  EXPECT_EQ(Tracing::Reason::NotTraceable, ret.trace_reason_);
+  EXPECT_FALSE(ret.parent_sampling_allowed_);
+  EXPECT_FALSE(
+      ConnectionManagerUtility::parentSamplingAllowed(request_headers, runtime_, config_, &route_));
 }
 
 TEST_F(ConnectionManagerUtilityTest, ParentSamplingAllowedForInternallyCreatedStream) {

@@ -1375,6 +1375,7 @@ TEST_F(OpenTelemetryDriverTest, AlwaysOnSamplerExportsWhenEnvoyDecisionAllowsTra
 // HCM allows the parent's decision.
 TEST_F(OpenTelemetryDriverTest, SampledParentVetoedWhenHonorParentSamplingDecisionDisabled) {
   setupValidDriver();
+  EXPECT_FALSE(driver_->usesParentSamplingAllowed());
   auto request_headers = requestHeadersWithParent("01");
 
   Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
@@ -1388,6 +1389,7 @@ TEST_F(OpenTelemetryDriverTest, SampledParentVetoedWhenHonorParentSamplingDecisi
 
 TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionKeepsSampledParent) {
   setupDriverHonoringParentSamplingDecision(false);
+  EXPECT_TRUE(driver_->usesParentSamplingAllowed());
   auto request_headers = requestHeadersWithParent("01");
 
   Tracing::Decision decision{Tracing::Reason::NotTraceable, false};

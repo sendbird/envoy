@@ -34,6 +34,7 @@ public:
                              const StreamInfo::StreamInfo& stream_info,
                              const std::string& operation_name,
                              Tracing::Decision tracing_decision) override;
+  bool usesParentSamplingAllowed() const override { return honor_parent_sampling_decision_; }
 
 private:
   bool honorParentSamplingDecision(const Tracing::TraceContext& trace_context,

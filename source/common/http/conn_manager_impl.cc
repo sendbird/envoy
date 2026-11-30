@@ -1555,10 +1555,10 @@ void ConnectionManagerImpl::ActiveStream::decodeHeaders(RequestHeaderMapSharedPt
   if (!state_.is_internally_created_) { // Only mutate tracing headers on first pass.
     const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
         *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
-        cached_route_.value().get());
+        cached_route_.value().get(), tracerUsesParentSamplingAllowed());
     filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
     state_.parent_sampling_allowed_ = tracing_result.parent_sampling_allowed;
-  } else if (connection_manager_tracing_config_.has_value()) {
+  } else if (tracerUsesParentSamplingAllowed()) {
     state_.parent_sampling_allowed_ = ConnectionManagerUtility::parentSamplingAllowed(
         *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
         cached_route_.value().get());
@@ -1610,6 +1610,11 @@ void ConnectionManagerImpl::ActiveStream::decodeHeaders(RequestHeaderMapSharedPt
 
   // Reset it here for both global and overridden cases.
   resetIdleTimer();
+}
+
+bool ConnectionManagerImpl::ActiveStream::tracerUsesParentSamplingAllowed() {
+  return connection_manager_tracing_config_.has_value() &&
+         connection_manager_.tracer().usesParentSamplingAllowed();
 }
 
 void ConnectionManagerImpl::ActiveStream::traceRequest() {
@@ -1856,7 +1861,7 @@ void ConnectionManagerImpl::ActiveStream::refreshTracing() {
   // refreshing.
   const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
       *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
-      cached_route_.value().get());
+      cached_route_.value().get(), tracerUsesParentSamplingAllowed());
   filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
   Tracing::Decision tracing_decision =
       Tracing::TracerUtility::shouldTraceRequest(filter_manager_.streamInfo());

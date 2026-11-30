@@ -2651,7 +2651,12 @@ TEST_F(HttpConnectionManagerImplTest,
 }
 
 class HttpConnectionManagerImplParentSamplingTest : public HttpConnectionManagerImplTest,
-                                                    public testing::WithParamInterface<bool> {};
+                                                    public testing::WithParamInterface<bool> {
+public:
+  HttpConnectionManagerImplParentSamplingTest() {
+    ON_CALL(*tracer_, usesParentSamplingAllowed()).WillByDefault(Return(true));
+  }
+};
 
 INSTANTIATE_TEST_SUITE_P(OverallSampling, HttpConnectionManagerImplParentSamplingTest,
                          testing::Bool());
@@ -2726,6 +2731,55 @@ TEST_P(HttpConnectionManagerImplParentSamplingTest, ParentSamplingAllowedReaches
 
   Buffer::OwnedImpl fake_input("1234");
   conn_manager_->onData(fake_input, false);
+}
+
+// Without a tracer that reads the signal, the HCM does not compute it.
+TEST_F(HttpConnectionManagerImplTest, ParentSamplingAllowedNotComputedForTracerThatIgnoresIt) {
+  setup(SetupOpts().setTracing(true));
+  std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
+  EXPECT_CALL(filter_factory_, createFilterChain(_))
+      .WillRepeatedly(Invoke([&](FilterChainFactoryCallbacks& callbacks) -> bool {
+        auto factory = createDecoderFilterFactoryCb(filter);
+        callbacks.setFilterConfigName("");
+        factory(callbacks);
+        return true;
+      }));
+
+  // Treat request as internal, otherwise x-request-id header will be overwritten.
+  use_remote_address_ = false;
+  EXPECT_CALL(random_, uuid()).Times(0);
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .Times(0);
+  EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
+      .WillOnce(
+          Invoke([&](const Tracing::Config&, Tracing::TraceContext&, const StreamInfo::StreamInfo&,
+                     const Tracing::Decision tracing_decision) -> Tracing::Span* {
+            EXPECT_FALSE(tracing_decision.parent_sampling_allowed);
+            return nullptr;
+          }));
+
+  EXPECT_CALL(*codec_, dispatch(_))
+      .WillRepeatedly(Invoke([&](Buffer::Instance& data) -> Http::Status {
+        decoder_ = &conn_manager_->newStream(response_encoder_);
+        RequestHeaderMapPtr headers{
+            new TestRequestHeaderMapImpl{{":method", "GET"},
+                                         {":authority", "host"},
+                                         {":path", "/"},
+                                         {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}}};
+        decoder_->decodeHeaders(std::move(headers), true);
+        data.drain(4);
+        return Http::okStatus();
+      }));
+
+  Buffer::OwnedImpl fake_input("1234");
+  conn_manager_->onData(fake_input, false);
+  filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
 }
 
 // A route refresh hands the refreshed decision, including parent_sampling_allowed for the new

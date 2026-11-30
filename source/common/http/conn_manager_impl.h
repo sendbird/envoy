@@ -355,6 +355,7 @@ private:
     void refreshIdleAndFlushTimeouts();
     void refreshAccessLogFlushTimer();
     void refreshTracing();
+    bool tracerUsesParentSamplingAllowed();
     void refreshBufferLimit();
 
     void setRequestDecorator(RequestHeaderMap& headers);

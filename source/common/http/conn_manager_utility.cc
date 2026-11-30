@@ -391,7 +391,8 @@ ConnectionManagerUtility::TracingRequestHeaderResult
 ConnectionManagerUtility::mutateTracingRequestHeader(RequestHeaderMap& request_headers,
                                                      Runtime::Loader& runtime,
                                                      ConnectionManagerConfig& config,
-                                                     const Router::Route* route) {
+                                                     const Router::Route* route,
+                                                     bool compute_parent_sampling_allowed) {
   Tracing::Reason final_reason = Tracing::Reason::NotTraceable;
   if (!config.tracingConfig()) {
     return {final_reason, false};
@@ -437,9 +438,10 @@ ConnectionManagerUtility::mutateTracingRequestHeader(RequestHeaderMap& request_h
                                                  result)) {
       final_reason = Tracing::Reason::Sampling;
       rid_extension->setTraceReason(request_headers, final_reason);
-    } else {
+    } else if (compute_parent_sampling_allowed) {
       // A client_sampling rejection of x-client-trace-id is an explicit decision (#35721).
-      not_selected_by_random_sampling = request_headers.ClientTraceId() == nullptr;
+      not_selected_by_random_sampling = request_headers.ClientTraceId() == nullptr &&
+                                        rid_extension->isValidRequestId(request_headers);
     }
   }
 
@@ -468,7 +470,7 @@ bool ConnectionManagerUtility::parentSamplingAllowed(const RequestHeaderMap& req
     return false;
   }
   const auto rid_to_integer = rid_extension->getInteger(request_headers);
-  if (!rid_to_integer.has_value() ||
+  if (!rid_to_integer.has_value() || !rid_extension->isValidRequestId(request_headers) ||
       rid_extension->getTraceReason(request_headers) != Tracing::Reason::NotTraceable) {
     return false;
   }
