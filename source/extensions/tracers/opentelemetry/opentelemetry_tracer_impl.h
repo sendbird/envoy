@@ -47,6 +47,7 @@ private:
   };
 
   const envoy::config::trace::v3::OpenTelemetryConfig opentelemetry_config_;
+  const bool honor_parent_sampling_decision_;
   ThreadLocal::SlotPtr tls_slot_ptr_;
   OpenTelemetryTracerStats tracing_stats_;
 };

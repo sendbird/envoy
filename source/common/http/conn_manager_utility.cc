@@ -387,22 +387,24 @@ void ConnectionManagerUtility::cleanInternalHeaders(
   }
 }
 
-Tracing::Reason ConnectionManagerUtility::mutateTracingRequestHeader(
-    RequestHeaderMap& request_headers, Runtime::Loader& runtime, ConnectionManagerConfig& config,
-    const Router::Route* route) {
+ConnectionManagerUtility::TracingRequestHeaderResult
+ConnectionManagerUtility::mutateTracingRequestHeader(RequestHeaderMap& request_headers,
+                                                     Runtime::Loader& runtime,
+                                                     ConnectionManagerConfig& config,
+                                                     const Router::Route* route) {
   Tracing::Reason final_reason = Tracing::Reason::NotTraceable;
   if (!config.tracingConfig()) {
-    return final_reason;
+    return {final_reason, false};
   }
 
   auto rid_extension = config.requestIDExtension();
   if (!rid_extension->useRequestIdForTraceSampling()) {
-    return Tracing::Reason::Sampling;
+    return {Tracing::Reason::Sampling, false};
   }
   const auto rid_to_integer = rid_extension->getInteger(request_headers);
   // Skip if request-id is corrupted, or non-existent
   if (!rid_to_integer.has_value()) {
-    return final_reason;
+    return {final_reason, false};
   }
   const uint64_t result = rid_to_integer.value() % 10000;
 
@@ -420,6 +422,7 @@ Tracing::Reason ConnectionManagerUtility::mutateTracingRequestHeader(
     overall_sampling = &route_tracing->getOverallSampling();
   }
 
+  bool not_selected_by_random_sampling = false;
   // Do not apply tracing transformations if we are currently tracing.
   final_reason = rid_extension->getTraceReason(request_headers);
   if (Tracing::Reason::NotTraceable == final_reason) {
@@ -434,6 +437,9 @@ Tracing::Reason ConnectionManagerUtility::mutateTracingRequestHeader(
                                                  result)) {
       final_reason = Tracing::Reason::Sampling;
       rid_extension->setTraceReason(request_headers, final_reason);
+    } else {
+      // A client_sampling rejection of x-client-trace-id is an explicit decision (#35721).
+      not_selected_by_random_sampling = request_headers.ClientTraceId() == nullptr;
     }
   }
 
@@ -443,7 +449,10 @@ Tracing::Reason ConnectionManagerUtility::mutateTracingRequestHeader(
     rid_extension->setTraceReason(request_headers, final_reason);
   }
 
-  return final_reason;
+  const bool parent_sampling_allowed =
+      not_selected_by_random_sampling &&
+      runtime.snapshot().featureEnabled("tracing.global_enabled", *overall_sampling, result);
+  return {final_reason, parent_sampling_allowed};
 }
 
 namespace {

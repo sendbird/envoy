@@ -71,7 +71,8 @@ Driver::Driver(const envoy::config::trace::v3::OpenTelemetryConfig& opentelemetr
 Driver::Driver(const envoy::config::trace::v3::OpenTelemetryConfig& opentelemetry_config,
                Server::Configuration::TracerFactoryContext& context,
                const ResourceProvider& resource_provider)
-    : tls_slot_ptr_(context.serverFactoryContext().threadLocal().allocateSlot()),
+    : honor_parent_sampling_decision_(opentelemetry_config.honor_parent_sampling_decision()),
+      tls_slot_ptr_(context.serverFactoryContext().threadLocal().allocateSlot()),
       tracing_stats_{OPENTELEMETRY_TRACER_STATS(
           POOL_COUNTER_PREFIX(context.serverFactoryContext().scope(), "tracing.opentelemetry"))} {
   auto& factory_context = context.serverFactoryContext();
@@ -159,9 +160,14 @@ Tracing::SpanPtr Driver::startSpan(const Tracing::Config& config,
     // Try to extract the span context. If we can't, just return a null span.
     absl::StatusOr<SpanContext> span_context = extractor.extractSpanContext();
     if (span_context.ok()) {
-      return applyTracingDecision(tracer.startSpan(operation_name, stream_info,
-                                                   stream_info.startTime(), span_context.value(),
-                                                   trace_context, span_kind));
+      Tracing::SpanPtr span = tracer.startSpan(operation_name, stream_info, stream_info.startTime(),
+                                               span_context.value(), trace_context, span_kind);
+      if (honor_parent_sampling_decision_ &&
+          tracing_decision.reason == Tracing::Reason::NotTraceable &&
+          tracing_decision.parent_sampling_allowed) {
+        return span;
+      }
+      return applyTracingDecision(std::move(span));
     } else {
       ENVOY_LOG(trace, "Unable to extract span context: ", span_context.status());
       return std::make_unique<Tracing::NullSpan>();

@@ -397,6 +397,9 @@ private:
       // structure, so it can be atomically created and cleared.
       bool deferred_to_next_io_iteration_ : 1 = false;
       bool deferred_end_stream_ : 1 = false;
+
+      // See Tracing::Decision::parent_sampling_allowed.
+      bool parent_sampling_allowed_ : 1 = false;
     };
 
     bool canDestroyStream() const {
