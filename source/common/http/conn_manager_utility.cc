@@ -457,35 +457,6 @@ ConnectionManagerUtility::mutateTracingRequestHeader(RequestHeaderMap& request_h
   return {final_reason, parent_sampling_allowed};
 }
 
-bool ConnectionManagerUtility::parentSamplingAllowed(const RequestHeaderMap& request_headers,
-                                                     Runtime::Loader& runtime,
-                                                     ConnectionManagerConfig& config,
-                                                     const Router::Route* route) {
-  if (!config.tracingConfig()) {
-    return false;
-  }
-  auto rid_extension = config.requestIDExtension();
-  if (!rid_extension->useRequestIdForTraceSampling() ||
-      request_headers.ClientTraceId() != nullptr || request_headers.EnvoyForceTrace() != nullptr) {
-    return false;
-  }
-  const auto rid_to_integer = rid_extension->getInteger(request_headers);
-  if (!rid_to_integer.has_value() || !rid_extension->isValidRequestId(request_headers) ||
-      rid_extension->getTraceReason(request_headers) != Tracing::Reason::NotTraceable) {
-    return false;
-  }
-  const uint64_t result = rid_to_integer.value() % 10000;
-
-  const Router::RouteTracing* route_tracing = route ? route->tracingConfig() : nullptr;
-  const envoy::type::v3::FractionalPercent& random_sampling =
-      route_tracing ? route_tracing->getRandomSampling() : config.tracingConfig()->random_sampling_;
-  const envoy::type::v3::FractionalPercent& overall_sampling =
-      route_tracing ? route_tracing->getOverallSampling()
-                    : config.tracingConfig()->overall_sampling_;
-  return !runtime.snapshot().featureEnabled("tracing.random_sampling", random_sampling, result) &&
-         runtime.snapshot().featureEnabled("tracing.global_enabled", overall_sampling, result);
-}
-
 namespace {
 
 // Helper functions to apply forward client cert logic.

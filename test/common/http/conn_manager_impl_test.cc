@@ -2782,11 +2782,11 @@ TEST_F(HttpConnectionManagerImplTest, ParentSamplingAllowedNotComputedForTracerT
   filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
 }
 
-// An internally created stream computes parent_sampling_allowed for its route without mutating
-// the tracing headers again.
-TEST_P(HttpConnectionManagerImplParentSamplingTest, InternalRedirectComputesParentSamplingAllowed) {
-  const bool overall_sampling_passes_after_redirect = GetParam();
+// An internally created stream does not mutate tracing headers again, so it keeps the default
+// veto: parent_sampling_allowed is false even when the original stream allowed it.
+TEST_F(HttpConnectionManagerImplTest, InternalRedirectDoesNotAllowParentSampling) {
   setup(SetupOpts().setTracing(true));
+  ON_CALL(*tracer_, usesParentSamplingAllowed()).WillByDefault(Return(true));
 
   std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
   EXPECT_CALL(filter_factory_, createFilterChain(_))
@@ -2801,16 +2801,15 @@ TEST_P(HttpConnectionManagerImplParentSamplingTest, InternalRedirectComputesPare
   use_remote_address_ = false;
   EXPECT_CALL(random_, uuid()).Times(0);
 
+  // Only the first pass reads the sampling runtime values.
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
-      .Times(2)
-      .WillRepeatedly(Return(false));
+      .WillOnce(Return(false));
   EXPECT_CALL(
       runtime_.snapshot_,
       featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
-      .WillOnce(Return(true))
-      .WillOnce(Return(overall_sampling_passes_after_redirect));
+      .WillOnce(Return(true));
 
   std::vector<bool> parent_sampling_allowed;
   EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
@@ -2839,74 +2838,7 @@ TEST_P(HttpConnectionManagerImplParentSamplingTest, InternalRedirectComputesPare
   Buffer::OwnedImpl fake_input("1234");
   conn_manager_->onData(fake_input, false);
 
-  EXPECT_EQ((std::vector<bool>{true, overall_sampling_passes_after_redirect}),
-            parent_sampling_allowed);
-  filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
-}
-
-// A client_sampling rejection on the original stream still applies after an internal redirect,
-// even when the original route removed x-client-trace-id.
-TEST_F(HttpConnectionManagerImplTest, InternalRedirectKeepsFirstPassParentSamplingRejection) {
-  setup(SetupOpts().setTracing(true));
-  ON_CALL(*tracer_, usesParentSamplingAllowed()).WillByDefault(Return(true));
-
-  std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
-  EXPECT_CALL(filter_factory_, createFilterChain(_))
-      .WillRepeatedly(Invoke([&](FilterChainFactoryCallbacks& callbacks) -> bool {
-        auto factory = createDecoderFilterFactoryCb(filter);
-        callbacks.setFilterConfigName("");
-        factory(callbacks);
-        return true;
-      }));
-
-  // Treat request as internal, otherwise x-request-id header will be overwritten.
-  use_remote_address_ = false;
-  EXPECT_CALL(random_, uuid()).Times(0);
-
-  EXPECT_CALL(runtime_.snapshot_, featureEnabled("tracing.client_enabled",
-                                                 An<const envoy::type::v3::FractionalPercent&>()))
-      .WillOnce(Return(false));
-  // Only the first pass reads random sampling; the redirect stops at the inherited rejection.
-  EXPECT_CALL(
-      runtime_.snapshot_,
-      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
-      .WillOnce(Return(false));
-  EXPECT_CALL(
-      runtime_.snapshot_,
-      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
-      .Times(0);
-
-  std::vector<bool> parent_sampling_allowed;
-  EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
-      .Times(2)
-      .WillRepeatedly(
-          Invoke([&](const Tracing::Config&, Tracing::TraceContext&, const StreamInfo::StreamInfo&,
-                     const Tracing::Decision tracing_decision) -> Tracing::Span* {
-            parent_sampling_allowed.push_back(tracing_decision.parent_sampling_allowed);
-            return nullptr;
-          }));
-
-  EXPECT_CALL(*codec_, dispatch(_))
-      .WillRepeatedly(Invoke([&](Buffer::Instance& data) -> Http::Status {
-        decoder_ = &conn_manager_->newStream(response_encoder_);
-        RequestHeaderMapPtr headers{new TestRequestHeaderMapImpl{
-            {":method", "GET"},
-            {":authority", "host"},
-            {":path", "/"},
-            {"x-client-trace-id", "f4dca0a9-12c7-4307-8002-969403baf480"},
-            {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}}};
-        decoder_->decodeHeaders(std::move(headers), true);
-        // Stands in for the original route's request_headers_to_remove.
-        filter->callbacks_->requestHeaders()->remove(Http::Headers::get().ClientTraceId);
-        EXPECT_TRUE(filter->callbacks_->recreateStream(nullptr));
-        data.drain(4);
-        return Http::okStatus();
-      }));
-
-  Buffer::OwnedImpl fake_input("1234");
-  conn_manager_->onData(fake_input, false);
-
-  EXPECT_EQ((std::vector<bool>{false, false}), parent_sampling_allowed);
+  EXPECT_EQ((std::vector<bool>{true, false}), parent_sampling_allowed);
   filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
 }
 
