@@ -90,7 +90,9 @@ message OpenTelemetryConfig {
   // ``x-client-trace-id``, passes :ref:`overall_sampling
   // <envoy_v3_api_field_extensions.filters.network.http_connection_manager.v3.HttpConnectionManager.Tracing.overall_sampling>`,
   // has a valid request ID and is not a health check. In all other cases, the HTTP connection
-  // manager's decision is still applied. Spans without a parent span context are not affected.
+  // manager's decision is still applied. The parent span context must be a valid W3C
+  // ``traceparent``. If a later route refresh makes the request no longer eligible, the span is not
+  // sampled. Spans without a parent span context are not affected.
   //
   // .. attention::
   //

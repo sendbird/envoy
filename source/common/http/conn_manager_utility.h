@@ -145,6 +145,15 @@ public:
   mutateTracingRequestHeader(RequestHeaderMap& request_headers, Runtime::Loader& runtime,
                              ConnectionManagerConfig& config, const Router::Route* route);
 
+  /**
+   * Computes TracingRequestHeaderResult::parent_sampling_allowed for the given route without
+   * mutating the request headers. Used for internally created streams, whose tracing headers were
+   * already mutated on the first pass.
+   */
+  static bool parentSamplingAllowed(const RequestHeaderMap& request_headers,
+                                    Runtime::Loader& runtime, ConnectionManagerConfig& config,
+                                    const Router::Route* route);
+
 private:
   static void appendXff(RequestHeaderMap& request_headers, Network::Connection& connection,
                         ConnectionManagerConfig& config);

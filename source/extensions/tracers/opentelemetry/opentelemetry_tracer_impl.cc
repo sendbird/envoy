@@ -10,6 +10,7 @@
 #include "source/common/config/utility.h"
 #include "source/common/http/http_service_headers.h"
 #include "source/common/tracing/http_tracer_impl.h"
+#include "source/common/tracing/tracing_validation.h"
 #include "source/extensions/tracers/opentelemetry/grpc_trace_exporter.h"
 #include "source/extensions/tracers/opentelemetry/http_trace_exporter.h"
 #include "source/extensions/tracers/opentelemetry/resource_detectors/resource_detector.h"
@@ -136,6 +137,19 @@ Driver::Driver(const envoy::config::trace::v3::OpenTelemetryConfig& opentelemetr
   });
 }
 
+bool Driver::honorParentSamplingDecision(const Tracing::TraceContext& trace_context,
+                                         const Tracing::Decision& tracing_decision) const {
+  if (!honor_parent_sampling_decision_ ||
+      tracing_decision.reason != Tracing::Reason::NotTraceable ||
+      !tracing_decision.parent_sampling_allowed) {
+    return false;
+  }
+  // The span context extractor is more lenient than W3C (for example version ff), so a parent
+  // that overrides the Envoy decision must pass the strict check.
+  const auto traceparent = OpenTelemetryConstants::get().TRACE_PARENT.get(trace_context);
+  return traceparent.has_value() && Tracing::isValidTraceParent(traceparent.value());
+}
+
 Tracing::SpanPtr Driver::startSpan(const Tracing::Config& config,
                                    Tracing::TraceContext& trace_context,
                                    const StreamInfo::StreamInfo& stream_info,
@@ -160,11 +174,10 @@ Tracing::SpanPtr Driver::startSpan(const Tracing::Config& config,
     // Try to extract the span context. If we can't, just return a null span.
     absl::StatusOr<SpanContext> span_context = extractor.extractSpanContext();
     if (span_context.ok()) {
-      Tracing::SpanPtr span = tracer.startSpan(operation_name, stream_info, stream_info.startTime(),
-                                               span_context.value(), trace_context, span_kind);
-      if (honor_parent_sampling_decision_ &&
-          tracing_decision.reason == Tracing::Reason::NotTraceable &&
-          tracing_decision.parent_sampling_allowed) {
+      auto span = tracer.startSpan(operation_name, stream_info, stream_info.startTime(),
+                                   span_context.value(), trace_context, span_kind);
+      if (honorParentSamplingDecision(trace_context, tracing_decision)) {
+        static_cast<Span&>(*span).setFollowsParentSamplingDecision();
         return span;
       }
       return applyTracingDecision(std::move(span));

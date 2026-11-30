@@ -1486,6 +1486,56 @@ TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionWithSamplerVetoesWhen
   EXPECT_FALSE(sampled(span));
 }
 
+// The extractor accepts version ff, but W3C forbids it, so it must not override the Envoy decision.
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionRequiresValidTraceparent) {
+  setupDriverHonoringParentSamplingDecision(false);
+  Tracing::TestTraceContextImpl request_headers{
+      {":authority", "test.com"}, {":path", "/"}, {":method", "GET"}};
+  request_headers.set(OpenTelemetryConstants::get().TRACE_PARENT.key(),
+                      "ff-00000000000000010000000000000002-0000000000000003-01");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(sampled(span));
+}
+
+// A refreshed decision that no longer allows the parent's decision vetoes a span that kept it.
+TEST_F(OpenTelemetryDriverTest, HonoredParentSamplingDecisionVetoedByRefresh) {
+  setupDriverHonoringParentSamplingDecision(false);
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+  ASSERT_TRUE(sampled(span));
+
+  span->refreshTracingDecision(decision);
+  EXPECT_TRUE(sampled(span));
+  span->refreshTracingDecision({Tracing::Reason::Sampling, true});
+  EXPECT_TRUE(sampled(span));
+
+  span->refreshTracingDecision({Tracing::Reason::NotTraceable, false});
+  EXPECT_FALSE(sampled(span));
+  EXPECT_EQ("00", injectedTraceFlags(*span));
+}
+
+// A span that followed its parent without the option ignores a refreshed decision, as before.
+TEST_F(OpenTelemetryDriverTest, RefreshDoesNotChangeParentSpanWithoutHonorParentSamplingDecision) {
+  setupValidDriver();
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, {Tracing::Reason::Sampling, true});
+  ASSERT_TRUE(sampled(span));
+
+  span->refreshTracingDecision({Tracing::Reason::NotTraceable, false});
+  EXPECT_TRUE(sampled(span));
+}
+
 // Disabling the local decision keeps a setSampled(false) decision and drops the span.
 TEST_F(OpenTelemetryDriverTest, DisableLocalDecisionWithSampledFalse) {
   setupValidDriver();

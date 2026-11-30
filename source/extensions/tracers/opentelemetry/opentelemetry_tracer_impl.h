@@ -36,6 +36,9 @@ public:
                              Tracing::Decision tracing_decision) override;
 
 private:
+  bool honorParentSamplingDecision(const Tracing::TraceContext& trace_context,
+                                   const Tracing::Decision& tracing_decision) const;
+
   class TlsTracer : public ThreadLocal::ThreadLocalObject {
   public:
     TlsTracer(TracerPtr tracer);

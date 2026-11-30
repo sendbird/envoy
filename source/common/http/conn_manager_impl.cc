@@ -1558,6 +1558,10 @@ void ConnectionManagerImpl::ActiveStream::decodeHeaders(RequestHeaderMapSharedPt
         cached_route_.value().get());
     filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
     state_.parent_sampling_allowed_ = tracing_result.parent_sampling_allowed;
+  } else if (connection_manager_tracing_config_.has_value()) {
+    state_.parent_sampling_allowed_ = ConnectionManagerUtility::parentSamplingAllowed(
+        *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
+        cached_route_.value().get());
   }
 
   filter_manager_.streamInfo().setRequestHeaders(*request_headers_);
@@ -1854,10 +1858,15 @@ void ConnectionManagerImpl::ActiveStream::refreshTracing() {
       *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
       cached_route_.value().get());
   filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
-  const Tracing::Decision tracing_decision =
+  Tracing::Decision tracing_decision =
       Tracing::TracerUtility::shouldTraceRequest(filter_manager_.streamInfo());
+  tracing_decision.parent_sampling_allowed =
+      tracing_decision.reason == Tracing::Reason::NotTraceable &&
+      tracing_result.parent_sampling_allowed;
   if (active_span_->useLocalDecision()) {
     active_span_->setSampled(tracing_decision.traced);
+  } else {
+    active_span_->refreshTracingDecision(tracing_decision);
   }
 
   if (hasCachedRoute()) {
