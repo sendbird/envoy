@@ -112,6 +112,49 @@ public:
     setup(opentelemetry_config);
   }
 
+  void setupDriverHonoringParentSamplingDecision(bool with_always_on_sampler) {
+    std::string yaml_string = R"EOF(
+    grpc_service:
+      envoy_grpc:
+        cluster_name: fake-cluster
+      timeout: 0.250s
+    honor_parent_sampling_decision: true
+    )EOF";
+    if (with_always_on_sampler) {
+      yaml_string += R"EOF(
+    sampler:
+      name: envoy.tracers.opentelemetry.samplers.always_on
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.tracers.opentelemetry.samplers.v3.AlwaysOnSamplerConfig
+    )EOF";
+    }
+    envoy::config::trace::v3::OpenTelemetryConfig opentelemetry_config;
+    TestUtility::loadFromYaml(yaml_string, opentelemetry_config);
+
+    setup(opentelemetry_config);
+  }
+
+  Tracing::TestTraceContextImpl requestHeadersWithParent(absl::string_view trace_flags) {
+    Tracing::TestTraceContextImpl request_headers{
+        {":authority", "test.com"}, {":path", "/"}, {":method", "GET"}};
+    request_headers.set(
+        OpenTelemetryConstants::get().TRACE_PARENT.key(),
+        absl::StrCat("00-00000000000000010000000000000002-0000000000000003-", trace_flags));
+    return request_headers;
+  }
+
+  static bool sampled(const Tracing::SpanPtr& span) {
+    return dynamic_cast<Span*>(span.get())->sampled();
+  }
+
+  std::string injectedTraceFlags(Tracing::Span& span) {
+    Tracing::TestTraceContextImpl injected{};
+    span.injectContext(injected, Tracing::UpstreamContext());
+    const auto traceparent = injected.get(OpenTelemetryConstants::get().TRACE_PARENT.key());
+    EXPECT_TRUE(traceparent.has_value());
+    return std::string(traceparent.value().substr(traceparent.value().size() - 2));
+  }
+
 protected:
   const std::string operation_name_{"test"};
   NiceMock<Envoy::Server::Configuration::MockTracerFactoryContext> context_;
@@ -1326,6 +1369,139 @@ TEST_F(OpenTelemetryDriverTest, AlwaysOnSamplerExportsWhenEnvoyDecisionAllowsTra
   EXPECT_CALL(*mock_client_, sendRaw(_, _, _, _, _, _));
   span->finishSpan();
   EXPECT_EQ(1U, stats_.counter("tracing.opentelemetry.spans_sent").value());
+}
+
+// Without honor_parent_sampling_decision, the Envoy decision vetoes a sampled parent even when the
+// HCM allows the parent's decision.
+TEST_F(OpenTelemetryDriverTest, SampledParentVetoedWhenHonorParentSamplingDecisionDisabled) {
+  setupValidDriver();
+  EXPECT_FALSE(driver_->usesParentSamplingAllowed());
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(sampled(span));
+  EXPECT_EQ("00", injectedTraceFlags(*span));
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionKeepsSampledParent) {
+  setupDriverHonoringParentSamplingDecision(false);
+  EXPECT_TRUE(driver_->usesParentSamplingAllowed());
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(span->useLocalDecision());
+  EXPECT_TRUE(sampled(span));
+  EXPECT_EQ("01", injectedTraceFlags(*span));
+
+  EXPECT_CALL(runtime_.snapshot_, getInteger("tracing.opentelemetry.min_flush_spans", 5U))
+      .WillOnce(Return(1));
+  EXPECT_CALL(*mock_client_, sendRaw(_, _, _, _, _, _));
+  span->finishSpan();
+  EXPECT_EQ(1U, stats_.counter("tracing.opentelemetry.spans_sent").value());
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionKeepsUnsampledParent) {
+  setupDriverHonoringParentSamplingDecision(false);
+  auto request_headers = requestHeadersWithParent("00");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(sampled(span));
+  EXPECT_EQ("00", injectedTraceFlags(*span));
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionVetoesWhenHcmDoesNotAllowParent) {
+  setupDriverHonoringParentSamplingDecision(false);
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::SpanPtr span =
+      driver_->startSpan(mock_tracing_config_, request_headers, stream_info_, operation_name_,
+                         {Tracing::Reason::NotTraceable, false});
+
+  EXPECT_FALSE(sampled(span));
+  EXPECT_EQ("00", injectedTraceFlags(*span));
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionVetoesHealthCheck) {
+  setupDriverHonoringParentSamplingDecision(false);
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::Decision decision{Tracing::Reason::HealthCheck, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(sampled(span));
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionDoesNotAffectRootSpan) {
+  setupDriverHonoringParentSamplingDecision(false);
+  Tracing::TestTraceContextImpl request_headers{
+      {":authority", "test.com"}, {":path", "/"}, {":method", "GET"}};
+
+  Tracing::Decision not_traced{Tracing::Reason::NotTraceable, false};
+  not_traced.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, not_traced);
+  EXPECT_TRUE(span->useLocalDecision());
+  EXPECT_FALSE(sampled(span));
+
+  Tracing::SpanPtr traced_span =
+      driver_->startSpan(mock_tracing_config_, request_headers, stream_info_, operation_name_,
+                         {Tracing::Reason::Sampling, true});
+  EXPECT_TRUE(sampled(traced_span));
+}
+
+// With a sampler, the sampler's decision is kept instead of the parent's flag.
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionKeepsSamplerDecision) {
+  setupDriverHonoringParentSamplingDecision(true);
+  auto request_headers = requestHeadersWithParent("00");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_TRUE(sampled(span));
+  EXPECT_EQ("01", injectedTraceFlags(*span));
+}
+
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionWithSamplerVetoesWhenNotAllowed) {
+  setupDriverHonoringParentSamplingDecision(true);
+  auto request_headers = requestHeadersWithParent("01");
+
+  Tracing::SpanPtr span =
+      driver_->startSpan(mock_tracing_config_, request_headers, stream_info_, operation_name_,
+                         {Tracing::Reason::NotTraceable, false});
+
+  EXPECT_FALSE(sampled(span));
+}
+
+// The extractor accepts version ff, but W3C forbids it, so it must not override the Envoy decision.
+TEST_F(OpenTelemetryDriverTest, HonorParentSamplingDecisionRequiresValidTraceparent) {
+  setupDriverHonoringParentSamplingDecision(false);
+  Tracing::TestTraceContextImpl request_headers{
+      {":authority", "test.com"}, {":path", "/"}, {":method", "GET"}};
+  request_headers.set(OpenTelemetryConstants::get().TRACE_PARENT.key(),
+                      "ff-00000000000000010000000000000002-0000000000000003-01");
+
+  Tracing::Decision decision{Tracing::Reason::NotTraceable, false};
+  decision.parent_sampling_allowed = true;
+  Tracing::SpanPtr span = driver_->startSpan(mock_tracing_config_, request_headers, stream_info_,
+                                             operation_name_, decision);
+
+  EXPECT_FALSE(sampled(span));
 }
 
 // Disabling the local decision keeps a setSampled(false) decision and drops the span.

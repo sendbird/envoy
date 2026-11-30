@@ -21,7 +21,7 @@ option (udpa.annotations.file_status).package_version_status = ACTIVE;
 
 // Configuration for the OpenTelemetry tracer.
 //  [#extension: envoy.tracers.opentelemetry]
-// [#next-free-field: 9]
+// [#next-free-field: 10]
 message OpenTelemetryConfig {
   // The upstream gRPC cluster that will receive OTLP traces.
   // Note that the tracer drops traces if the server does not read data fast enough.
@@ -76,4 +76,29 @@ message OpenTelemetryConfig {
   // Specifies whether to set the ``service.name`` resource attribute.
   // If not specified, the default is to set this attribute.
   google.protobuf.BoolValue set_service_name_resource_attribute = 8;
+
+  // If set to true, a span that continues a valid parent span context keeps the parent's sampling
+  // decision, or the decision of the configured :ref:`sampler
+  // <envoy_v3_api_field_config.trace.v3.OpenTelemetryConfig.sampler>`, when the request was only
+  // not selected by :ref:`random_sampling
+  // <envoy_v3_api_field_extensions.filters.network.http_connection_manager.v3.HttpConnectionManager.Tracing.random_sampling>`.
+  //
+  // By default, the HTTP connection manager's tracing decision is final: a request that is not
+  // selected for tracing is not sampled, even if the parent span context is sampled.
+  //
+  // When this field is true, the parent's decision is kept only if the request does not carry
+  // ``x-client-trace-id``, passes :ref:`overall_sampling
+  // <envoy_v3_api_field_extensions.filters.network.http_connection_manager.v3.HttpConnectionManager.Tracing.overall_sampling>`,
+  // has a valid request ID and is not a health check. In all other cases, the HTTP connection
+  // manager's decision is still applied. The parent span context must be a valid W3C
+  // ``traceparent`` value. In this build the tracer reads it from the ``x-sendbird-traceparent``
+  // header (and ``tracestate`` from ``x-sendbird-tracestate``), not from the standard
+  // ``traceparent`` header. The decision is taken when the span starts; a later route refresh does
+  // not change it. Spans without a parent span context are not affected.
+  //
+  // .. attention::
+  //
+  //   With this field set to true, a downstream client that sends a sampled parent span context
+  //   can make Envoy sample the request. Only set it where the parent span context is trusted.
+  bool honor_parent_sampling_decision = 9;
 }

@@ -193,6 +193,12 @@ public:
                             const StreamInfo::StreamInfo& stream_info,
                             const std::string& operation_name,
                             Tracing::Decision tracing_decision) PURE;
+
+  /**
+   * @return whether the driver reads Decision::parent_sampling_allowed. The connection manager
+   * skips computing it otherwise.
+   */
+  virtual bool usesParentSamplingAllowed() const { return false; }
 };
 
 using DriverPtr = std::unique_ptr<Driver>;

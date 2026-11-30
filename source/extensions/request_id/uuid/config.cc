@@ -10,6 +10,7 @@
 #include "source/common/common/utility.h"
 #include "source/common/stream_info/stream_id_provider_impl.h"
 
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 
 namespace Envoy {
@@ -82,6 +83,23 @@ UUIDRequestIDExtension::getInteger(const Http::RequestHeaderMap& request_headers
   }
 
   return value;
+}
+
+bool UUIDRequestIDExtension::isValidRequestId(const Http::RequestHeaderMap& request_headers) const {
+  if (request_headers.RequestId() == nullptr) {
+    return false;
+  }
+  const absl::string_view uuid = request_headers.getRequestIdValue();
+  if (uuid.size() != Random::RandomGeneratorImpl::UUID_LENGTH) {
+    return false;
+  }
+  for (size_t i = 0; i < uuid.size(); ++i) {
+    const bool hyphen_position = i == 8 || i == 13 || i == 18 || i == 23;
+    if (hyphen_position ? uuid[i] != '-' : !absl::ascii_isxdigit(uuid[i])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 Tracing::Reason

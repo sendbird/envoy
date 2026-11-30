@@ -38,6 +38,7 @@ public:
   get(const Envoy::Http::RequestHeaderMap& request_headers) const override;
   std::optional<uint64_t>
   getInteger(const Envoy::Http::RequestHeaderMap& request_headers) const override;
+  bool isValidRequestId(const Envoy::Http::RequestHeaderMap& request_headers) const override;
   Tracing::Reason getTraceReason(const Envoy::Http::RequestHeaderMap& request_headers) override;
   void setTraceReason(Envoy::Http::RequestHeaderMap& request_headers,
                       Tracing::Reason status) override;

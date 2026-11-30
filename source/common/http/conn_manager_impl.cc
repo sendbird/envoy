@@ -1553,10 +1553,11 @@ void ConnectionManagerImpl::ActiveStream::decodeHeaders(RequestHeaderMapSharedPt
   refreshCachedRoute();
 
   if (!state_.is_internally_created_) { // Only mutate tracing headers on first pass.
-    filter_manager_.streamInfo().setTraceReason(
-        ConnectionManagerUtility::mutateTracingRequestHeader(
-            *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
-            cached_route_.value().get()));
+    const auto tracing_result = ConnectionManagerUtility::mutateTracingRequestHeader(
+        *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
+        cached_route_.value().get(), tracerUsesParentSamplingAllowed());
+    filter_manager_.streamInfo().setTraceReason(tracing_result.reason);
+    state_.parent_sampling_allowed_ = tracing_result.parent_sampling_allowed;
   }
 
   filter_manager_.streamInfo().setRequestHeaders(*request_headers_);
@@ -1607,11 +1608,18 @@ void ConnectionManagerImpl::ActiveStream::decodeHeaders(RequestHeaderMapSharedPt
   resetIdleTimer();
 }
 
+bool ConnectionManagerImpl::ActiveStream::tracerUsesParentSamplingAllowed() {
+  return connection_manager_tracing_config_.has_value() &&
+         connection_manager_.tracer().usesParentSamplingAllowed();
+}
+
 void ConnectionManagerImpl::ActiveStream::traceRequest() {
   ASSERT(connection_manager_tracing_config_.has_value());
 
-  const Tracing::Decision tracing_decision =
+  Tracing::Decision tracing_decision =
       Tracing::TracerUtility::shouldTraceRequest(filter_manager_.streamInfo());
+  tracing_decision.parent_sampling_allowed =
+      tracing_decision.reason == Tracing::Reason::NotTraceable && state_.parent_sampling_allowed_;
 
   if (!trace_refresh_after_route_refresh_) {
     ConnectionManagerImpl::chargeTracingStats(tracing_decision.reason,
@@ -1847,9 +1855,11 @@ void ConnectionManagerImpl::ActiveStream::refreshTracing() {
   // NOTE: if the trace reason have been encoded into the request id then the trace reason may
   // not be updated. That means we may cannot to force a traced request to be untraced by the
   // refreshing.
-  const auto trace_reason = ConnectionManagerUtility::mutateTracingRequestHeader(
-      *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
-      cached_route_.value().get());
+  const auto trace_reason =
+      ConnectionManagerUtility::mutateTracingRequestHeader(
+          *request_headers_, connection_manager_.runtime_, *connection_manager_.config_,
+          cached_route_.value().get(), /*compute_parent_sampling_allowed=*/false)
+          .reason;
   filter_manager_.streamInfo().setTraceReason(trace_reason);
   const Tracing::Decision tracing_decision =
       Tracing::TracerUtility::shouldTraceRequest(filter_manager_.streamInfo());

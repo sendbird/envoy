@@ -189,6 +189,31 @@ TEST(UUIDRequestIDExtensionTest, PreserveRequestIDInResponse) {
   EXPECT_EQ("", response_headers.get_(Http::Headers::get().RequestId));
 }
 
+TEST(UUIDRequestIDExtensionTest, IsValidRequestId) {
+  testing::NiceMock<Random::MockRandomGenerator> random;
+  Event::SimulatedTimeSystem time_system;
+  UUIDRequestIDExtension uuid_utils(envoy::extensions::request_id::uuid::v3::UuidRequestIdConfig(),
+                                    random, time_system);
+  Http::TestRequestHeaderMapImpl request_headers;
+  EXPECT_FALSE(uuid_utils.isValidRequestId(request_headers));
+
+  request_headers.setRequestId("125a4afb-6f55-44ba-ad80-413f09f48a28");
+  EXPECT_TRUE(uuid_utils.isValidRequestId(request_headers));
+  request_headers.setRequestId("125A4AFB-6F55-A4BA-AD80-413F09F48A28");
+  EXPECT_TRUE(uuid_utils.isValidRequestId(request_headers));
+
+  // Accepted by getInteger(), which only reads the last 8 hex digits.
+  request_headers.setRequestId("xxxxxxxx-xxxx-xxxx-xxxx-xxxx09f48a28");
+  EXPECT_TRUE(uuid_utils.getInteger(request_headers).has_value());
+  EXPECT_FALSE(uuid_utils.isValidRequestId(request_headers));
+  request_headers.setRequestId("125a4afb06f55044ba0ad800413f09f48a28");
+  EXPECT_FALSE(uuid_utils.isValidRequestId(request_headers));
+  request_headers.setRequestId("125a4afb-6f55-44ba-ad80-413f09f48a28-extra");
+  EXPECT_FALSE(uuid_utils.isValidRequestId(request_headers));
+  request_headers.setRequestId("125a4afb-6f55-44ba-ad80-413f09f48a2");
+  EXPECT_FALSE(uuid_utils.isValidRequestId(request_headers));
+}
+
 TEST(UUIDRequestIDExtensionTest, GetRequestIdAndModRequestIDBy) {
   testing::NiceMock<Random::MockRandomGenerator> random;
   Event::SimulatedTimeSystem time_system;

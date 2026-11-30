@@ -2650,6 +2650,198 @@ TEST_F(HttpConnectionManagerImplTest,
   conn_manager_->onData(fake_input, false);
 }
 
+class HttpConnectionManagerImplParentSamplingTest : public HttpConnectionManagerImplTest,
+                                                    public testing::WithParamInterface<bool> {
+public:
+  HttpConnectionManagerImplParentSamplingTest() {
+    ON_CALL(*tracer_, usesParentSamplingAllowed()).WillByDefault(Return(true));
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(OverallSampling, HttpConnectionManagerImplParentSamplingTest,
+                         testing::Bool());
+
+// The tracer learns whether the request was only not selected by random sampling.
+TEST_P(HttpConnectionManagerImplParentSamplingTest, ParentSamplingAllowedReachesTracer) {
+  const bool overall_sampling_passes = GetParam();
+  setup();
+  envoy::type::v3::FractionalPercent percent1;
+  percent1.set_numerator(100);
+  tracing_config_ = std::make_unique<TracingConnectionManagerConfig>(
+      TracingConnectionManagerConfig{Tracing::OperationName::Ingress,
+                                     {},
+                                     percent1,
+                                     percent1,
+                                     percent1,
+                                     nullptr,
+                                     nullptr,
+                                     256,
+                                     false});
+
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(overall_sampling_passes));
+  std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
+
+  EXPECT_CALL(filter_factory_, createFilterChain(_))
+      .WillRepeatedly(Invoke([&](FilterChainFactoryCallbacks& callbacks) -> bool {
+        auto factory = createDecoderFilterFactoryCb(filter);
+        callbacks.setFilterConfigName("");
+        factory(callbacks);
+        return true;
+      }));
+
+  // Treat request as internal, otherwise x-request-id header will be overwritten.
+  use_remote_address_ = false;
+  EXPECT_CALL(random_, uuid()).Times(0);
+
+  EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
+      .WillOnce(
+          Invoke([&](const Tracing::Config&, Tracing::TraceContext&, const StreamInfo::StreamInfo&,
+                     const Tracing::Decision tracing_decision) -> Tracing::Span* {
+            EXPECT_EQ(Tracing::Reason::NotTraceable, tracing_decision.reason);
+            EXPECT_FALSE(tracing_decision.traced);
+            EXPECT_EQ(overall_sampling_passes, tracing_decision.parent_sampling_allowed);
+            return nullptr;
+          }));
+
+  EXPECT_CALL(*codec_, dispatch(_))
+      .WillRepeatedly(Invoke([&](Buffer::Instance& data) -> Http::Status {
+        decoder_ = &conn_manager_->newStream(response_encoder_);
+
+        RequestHeaderMapPtr headers{
+            new TestRequestHeaderMapImpl{{":method", "GET"},
+                                         {":authority", "host"},
+                                         {":path", "/"},
+                                         {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}}};
+        decoder_->decodeHeaders(std::move(headers), true);
+
+        filter->callbacks_->streamInfo().setResponseCodeDetails("");
+        ResponseHeaderMapPtr response_headers{new TestResponseHeaderMapImpl{{":status", "200"}}};
+        filter->callbacks_->encodeHeaders(std::move(response_headers), true, "details");
+
+        data.drain(4);
+        return Http::okStatus();
+      }));
+
+  Buffer::OwnedImpl fake_input("1234");
+  conn_manager_->onData(fake_input, false);
+}
+
+// Without a tracer that reads the signal, the HCM does not compute it.
+TEST_F(HttpConnectionManagerImplTest, ParentSamplingAllowedNotComputedForTracerThatIgnoresIt) {
+  setup(SetupOpts().setTracing(true));
+  std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
+  EXPECT_CALL(filter_factory_, createFilterChain(_))
+      .WillRepeatedly(Invoke([&](FilterChainFactoryCallbacks& callbacks) -> bool {
+        auto factory = createDecoderFilterFactoryCb(filter);
+        callbacks.setFilterConfigName("");
+        factory(callbacks);
+        return true;
+      }));
+
+  // Treat request as internal, otherwise x-request-id header will be overwritten.
+  use_remote_address_ = false;
+  EXPECT_CALL(random_, uuid()).Times(0);
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .Times(0);
+  EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
+      .WillOnce(
+          Invoke([&](const Tracing::Config&, Tracing::TraceContext&, const StreamInfo::StreamInfo&,
+                     const Tracing::Decision tracing_decision) -> Tracing::Span* {
+            EXPECT_FALSE(tracing_decision.parent_sampling_allowed);
+            return nullptr;
+          }));
+
+  EXPECT_CALL(*codec_, dispatch(_))
+      .WillRepeatedly(Invoke([&](Buffer::Instance& data) -> Http::Status {
+        decoder_ = &conn_manager_->newStream(response_encoder_);
+        RequestHeaderMapPtr headers{
+            new TestRequestHeaderMapImpl{{":method", "GET"},
+                                         {":authority", "host"},
+                                         {":path", "/"},
+                                         {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}}};
+        decoder_->decodeHeaders(std::move(headers), true);
+        data.drain(4);
+        return Http::okStatus();
+      }));
+
+  Buffer::OwnedImpl fake_input("1234");
+  conn_manager_->onData(fake_input, false);
+  filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
+}
+
+// An internally created stream does not mutate tracing headers again, so it keeps the default
+// veto: parent_sampling_allowed is false even when the original stream allowed it.
+TEST_F(HttpConnectionManagerImplTest, InternalRedirectDoesNotAllowParentSampling) {
+  setup(SetupOpts().setTracing(true));
+  ON_CALL(*tracer_, usesParentSamplingAllowed()).WillByDefault(Return(true));
+
+  std::shared_ptr<MockStreamDecoderFilter> filter(new NiceMock<MockStreamDecoderFilter>());
+  EXPECT_CALL(filter_factory_, createFilterChain(_))
+      .WillRepeatedly(Invoke([&](FilterChainFactoryCallbacks& callbacks) -> bool {
+        auto factory = createDecoderFilterFactoryCb(filter);
+        callbacks.setFilterConfigName("");
+        factory(callbacks);
+        return true;
+      }));
+
+  // Treat request as internal, otherwise x-request-id header will be overwritten.
+  use_remote_address_ = false;
+  EXPECT_CALL(random_, uuid()).Times(0);
+
+  // Only the first pass reads the sampling runtime values.
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.random_sampling", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(false));
+  EXPECT_CALL(
+      runtime_.snapshot_,
+      featureEnabled("tracing.global_enabled", An<const envoy::type::v3::FractionalPercent&>(), _))
+      .WillOnce(Return(true));
+
+  std::vector<bool> parent_sampling_allowed;
+  EXPECT_CALL(*tracer_, startSpan_(_, _, _, _))
+      .Times(2)
+      .WillRepeatedly(
+          Invoke([&](const Tracing::Config&, Tracing::TraceContext&, const StreamInfo::StreamInfo&,
+                     const Tracing::Decision tracing_decision) -> Tracing::Span* {
+            parent_sampling_allowed.push_back(tracing_decision.parent_sampling_allowed);
+            return nullptr;
+          }));
+
+  EXPECT_CALL(*codec_, dispatch(_))
+      .WillRepeatedly(Invoke([&](Buffer::Instance& data) -> Http::Status {
+        decoder_ = &conn_manager_->newStream(response_encoder_);
+        RequestHeaderMapPtr headers{
+            new TestRequestHeaderMapImpl{{":method", "GET"},
+                                         {":authority", "host"},
+                                         {":path", "/"},
+                                         {"x-request-id", "125a4afb-6f55-44ba-ad80-413f09f48a28"}}};
+        decoder_->decodeHeaders(std::move(headers), true);
+        EXPECT_TRUE(filter->callbacks_->recreateStream(nullptr));
+        data.drain(4);
+        return Http::okStatus();
+      }));
+
+  Buffer::OwnedImpl fake_input("1234");
+  conn_manager_->onData(fake_input, false);
+
+  EXPECT_EQ((std::vector<bool>{true, false}), parent_sampling_allowed);
+  filter_callbacks_.connection_.raiseEvent(Network::ConnectionEvent::RemoteClose);
+}
+
 TEST_F(HttpConnectionManagerImplTest, NoHCMTracingConfigAndActiveSpanWouldBeNullSpan) {
   setup();
   // Null HCM tracing config.

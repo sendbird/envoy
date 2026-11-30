@@ -130,13 +130,23 @@ public:
                                                     const ConnectionManagerConfig& config,
                                                     uint32_t port);
 
+  struct TracingRequestHeaderResult {
+    // The trace reason selected after header mutation, to be stored in stream info.
+    Tracing::Reason reason;
+    // See Tracing::Decision::parent_sampling_allowed.
+    bool parent_sampling_allowed;
+  };
+
   /**
    * Mutate request headers if request needs to be traced.
-   * @return the trace reason selected after header mutation to be stored in stream info.
+   * @param compute_parent_sampling_allowed whether the tracer reads parent_sampling_allowed. If
+   * false, the result's parent_sampling_allowed is false and no extra runtime lookup is done.
+   * @return the trace reason and whether a tracer may keep a parent span's sampling decision.
    */
-  ABSL_MUST_USE_RESULT static Tracing::Reason
+  ABSL_MUST_USE_RESULT static TracingRequestHeaderResult
   mutateTracingRequestHeader(RequestHeaderMap& request_headers, Runtime::Loader& runtime,
-                             ConnectionManagerConfig& config, const Router::Route* route);
+                             ConnectionManagerConfig& config, const Router::Route* route,
+                             bool compute_parent_sampling_allowed);
 
 private:
   static void appendXff(RequestHeaderMap& request_headers, Network::Connection& connection,
